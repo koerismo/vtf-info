@@ -19,16 +19,16 @@ export class VFakeData implements VDataProvider {
 	getSize(mip: number=0, frame?: number, face?: number, slice?: number): [number, number] {
 		return getMipSize(mip, this._width, this._height);
 	}
-	mipmapCount(): number {
+	getMipmapCount(): number {
 		return this._mipCount;
 	}
-	frameCount(): number {
+	getFrameCount(): number {
 		return this._frameCount;
 	}
-	faceCount(): number {
+	getFaceCount(): number {
 		return this._faceCount;
 	}
-	sliceCount(): number {
+	getSliceCount(): number {
 		return this._sliceCount;
 	}
 }

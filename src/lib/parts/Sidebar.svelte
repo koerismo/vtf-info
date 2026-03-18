@@ -10,6 +10,7 @@
 
 	//
 	import type { VResource } from 'vtf-js/resources';
+	import ThumbPanel from '$lib/panels/ThumbPanel.svelte';
 
 	const resPanels = import.meta.glob('$lib/panels/res/*.svelte', { eager: true });
 	const resPanelMap: Record<number, Component<{ chunk: VResource }>> = {};
@@ -42,6 +43,9 @@
 		<HeaderPanel vtf={app.vtf} fileSize={app.fileSize!}></HeaderPanel>
 		{#if app.vtf.compression_level}
 		<CompressionPanel vtf={app.vtf}></CompressionPanel>
+		{/if}
+		{#if app.vtf.thumb}
+		<ThumbPanel vtf={app.vtf}></ThumbPanel>
 		{/if}
 		{#each app.vtf.meta as chunk}
 			{#if chunk.tag in resPanelMap}

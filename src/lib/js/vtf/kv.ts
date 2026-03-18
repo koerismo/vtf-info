@@ -3,7 +3,7 @@ import { VBaseResource, VHeaderTags, type VHeader } from 'vtf-js/resources';
 import { KeyVRoot, KeyVSet, parse } from 'fast-vdf';
 
 export class VKeyValuesResource extends VBaseResource {
-	static tag = 0x48_56_44;
+	static readonly tag = VHeaderTags.TAG_KVD;
 	kvs?: KeyVRoot<string>;
 
 	constructor(kvs?: KeyVRoot<string>) {

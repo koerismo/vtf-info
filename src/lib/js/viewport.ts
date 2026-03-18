@@ -1,5 +1,8 @@
-import { VEncodedImageData, VFlags, VFormats, VImageData, type Vtf } from 'vtf-js';
+import { VDataCollection, type Vtf } from 'vtf-js';
 import { VHeaderTags, type HotspotRect, type VHotspotResource } from 'vtf-js/resources';
+import { MeshBasicArrayMaterial } from './shaders/array.ts';
+import { MeshBasicSingleMaterial } from './shaders/basic.ts';
+import { collectionToTextures, type VCollected, type VCollectedFace } from './viewport/texLoader.ts';
 
 import * as Three from 'three';
 import { remap } from './utils/math.ts';
@@ -9,16 +12,23 @@ import { writable } from 'svelte/store';
 const ZOOM_MIN = 0.8;
 const ZOOM_MAX = 1.18;
 
+export type ViewportSliceTexture = Three.DataTexture | Three.CompressedTexture | Three.DataArrayTexture | Three.CompressedArrayTexture;
+export type ViewportSliceMaterial = MeshBasicArrayMaterial | MeshBasicSingleMaterial;
+export type ViewportSliceMesh = Three.Mesh<Three.PlaneGeometry, ViewportSliceMaterial>;
+
 // shit
-import { AnimRunner } from './animate.ts';
+import { Timeline } from './viewport/animTimeline.ts';
+import { lerpf, lerpv } from './viewport/lerpAny.ts';
+
 import { hover } from './hover.svelte.ts';
+import { MipsViewportLayout, SlicesViewportLayout, StandardViewportLayout, type VCollectionCoords, type ViewportLayout } from './viewport/layoutType.ts';
+import { cubicInOut, quartInOut, quartOut, quintInOut, quintOut } from 'svelte/easing';
 
 export const enum ViewportModes {
 	None, // only on startup
 	Single,
-	ArrayFrames,
-	// ArraySlices,
-	// ArrayMipmaps,
+	ArraySlices,
+	LayoutMips,
 }
 
 export const gViewportMode = writable(ViewportModes.None);
@@ -26,16 +36,30 @@ export const gViewportMode = writable(ViewportModes.None);
 export class Viewport {
 	mode: ViewportModes = ViewportModes.None;
 	vtf?: Vtf;
-	animator: AnimRunner = new AnimRunner();
+	animator: Timeline = new Timeline();
 	needsRender: boolean = true;
+	coords: VCollectionCoords = { mip: 0, frame: 0, face: 0, slice: 0 };
 
-	slicePlanes: Three.Mesh<Three.PlaneGeometry, Three.MeshBasicMaterial>[] = [];
+	viewModes: Partial<Record<ViewportModes, ViewportLayout>> = {
+		[ViewportModes.Single]: new StandardViewportLayout(),
+		[ViewportModes.LayoutMips]: new MipsViewportLayout(),
+		[ViewportModes.ArraySlices]: new SlicesViewportLayout(),
+	}
+
+	materialsList: ViewportSliceMaterial[] = [];
+	texturesData: VCollected<ViewportSliceTexture> = { faces: [] };
+	meshesData: VCollectedFace<ViewportSliceMesh> = { mips: [] };
+
 	hotspotObject: HotspotObject | undefined;
 
 	element: HTMLCanvasElement;
 	cameraOrbit: Three.Object3D;
 	camera: Three.OrthographicCamera;
 	scene = new Three.Scene();
+
+	sliceContainer = new Three.Object3D();
+	meshContainer = new Three.Object3D();
+	meshScaler = new Three.Object3D();
 
 	renderer: Three.WebGLRenderer;
 	rendering: number=0;
@@ -67,6 +91,9 @@ export class Viewport {
 		this.cameraOrbit.rotation.set(rotSide, rotBase, 0);
 		
 		this.scene.add(this.cameraOrbit);
+		this.scene.add(this.meshScaler);
+		this.meshScaler.add(this.meshContainer);
+		this.meshContainer.add(this.sliceContainer);
 		this.camera.updateProjectionMatrix();
 		this.onResized();
 
@@ -143,6 +170,29 @@ export class Viewport {
 				this.mouseInBounds = inBounds;
 			}
 		});
+
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		// TEMPORARY
+		let f = 0;
+		setInterval(() => {
+			f = (f+1) % 50;
+			MeshBasicArrayMaterial.setGlobalFrame(f);
+			this.needsRender = true;
+		}, 1000 / 12);
 		
 		this.render();
 	}
@@ -187,273 +237,141 @@ export class Viewport {
 		this.needsRender = true;
 	}
 
-	makeSlicePlane(z: number, aspect: number, mat: Three.MeshBasicMaterial) {
-		const geo = new Three.PlaneGeometry(1, -1/aspect);
+	makeSlicePlane(width: number, height: number, mat: ViewportSliceMaterial) {
+		const geo = new Three.PlaneGeometry(width, -height);
 		const obj = new Three.Mesh(geo, mat);
-		obj.position.z = z;
-		
 		return obj;
 	}
 
-	makeSliceMaterial(img: VEncodedImageData | VImageData, flags: VFlags, fallbackTint: number): Three.MeshBasicMaterial {
-		const tex = this.convertTexture(img, flags);
-		if (!tex) return new Three.MeshBasicMaterial({ color: new Three.Color(fallbackTint, fallbackTint, fallbackTint), transparent: true, opacity: 0.0, side: Three.BackSide });
-		return new Three.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.0, side: Three.BackSide });
-	}
-
-	convertTexture(img: VEncodedImageData | VImageData, flags: VFlags): Three.Texture | undefined {
-		if (!img || !img.data.length) return undefined;
-
-		const setupTexture = (tex: Three.Texture): Three.Texture => {
-			if (flags & VFlags.PointSample) tex.minFilter = tex.magFilter = Three.NearestFilter;
-			tex.wrapT = (flags & VFlags.ClampT) ? Three.ClampToEdgeWrapping : Three.RepeatWrapping;
-			tex.wrapS = (flags & VFlags.ClampS) ? Three.ClampToEdgeWrapping : Three.RepeatWrapping;
-			// tex.flipY = true; // doesn't work on compressed textures
-			tex.colorSpace = Three.SRGBColorSpace;
-			tex.needsUpdate = true;
-			return tex;
-		}
-
-		// Skip a bunch of stuff if already decoded
-	
-		if (!img.isEncoded) {
-			let glType: Three.TextureDataType = Three.UnsignedByteType;
-			if      (img.data instanceof Uint8Array) {}
-			else if (img.data instanceof Uint16Array)  glType = Three.UnsignedShortType;
-			else if (img.data instanceof Uint32Array)  glType = Three.UnsignedIntType;
-			else if (img.data instanceof Float32Array) glType = Three.FloatType;
-			return setupTexture(new Three.DataTexture(img.data, img.width, img.height, Three.RGBAFormat, glType));
-		}
-
-		// Check GPU-compressed formats first
-
-		if (img.format === VFormats.DXT5) {
-			return setupTexture(new Three.CompressedTexture([
-				{ data: img.data, width: img.width, height: img.height }
-			], img.width, img.height, Three.RGBA_S3TC_DXT5_Format));
-		}
-
-		if (img.format === VFormats.DXT3) {
-			return setupTexture(new Three.CompressedTexture([
-				{ data: img.data, width: img.width, height: img.height }
-			], img.width, img.height, Three.RGBA_S3TC_DXT3_Format));
-		}
-
-		if (img.format === VFormats.DXT1 || img.format === VFormats.DXT1_ONEBITALPHA) {
-			const format = flags & VFlags.OneBitAlpha ? Three.RGBA_S3TC_DXT1_Format : Three.RGB_S3TC_DXT1_Format;
-			return setupTexture(new Three.CompressedTexture([
-				{ data: img.data, width: img.width, height: img.height }
-			], img.width, img.height, format));
-		}
-
-		if (img.format === VFormats.BC7) {
-			return setupTexture(new Three.CompressedTexture([
-				{ data: img.data, width: img.width, height: img.height }
-			], img.width, img.height, Three.RGBA_BPTC_Format ))
-		}
-
-		if (img.format === VFormats.BC6H) {
-			return setupTexture(new Three.CompressedTexture([
-				{ data: img.data, width: img.width, height: img.height }
-			], img.width, img.height, Three.RGB_BPTC_UNSIGNED_Format ))
-		}
-
-		let glFormat: Three.PixelFormat | undefined;
-		let glType!: Three.TextureDataType;
-
-		// Attempt to find uncompressed GPU match
-
-		switch (img.format) {
-			case VFormats.RGBA8888: { glFormat = Three.RGBAFormat; glType = Three.UnsignedByteType; break }
-			// case VFormats.RGB888: { glFormat = Three.RGBFormat; glType = Three.UnsignedByteType; break }
-			case VFormats.I8: { glFormat = Three.LuminanceFormat; glType = Three.UnsignedByteType; break }
-			case VFormats.IA88: { glFormat = Three.LuminanceAlphaFormat; glType = Three.UnsignedByteType; break }
-			case VFormats.RGBA16161616: { glFormat = Three.RGBAFormat; glType = Three.UnsignedShortType; break }
-			case VFormats.RGBA16161616F: { glFormat = Three.RGBAFormat; glType = Three.HalfFloatType; break }
-			case VFormats.R32F: { glFormat = Three.RedFormat; glType = Three.FloatType; break }
-		}
-		
-		if (glFormat) {
-			return setupTexture(new Three.DataTexture(img.data, img.width, img.height, glFormat, glType));
-		}
-
-		// Fallback to CPU decoding
-
-		try {
-			const decoded = img.decode();
-			let decoded_data = decoded.data;
-			glType = Three.UnsignedByteType;
-			if      (decoded.data instanceof Uint8Array) {}
-			else if (decoded.data instanceof Uint16Array)  glType = Three.UnsignedShortType;
-			else if (decoded.data instanceof Uint32Array)  glType = Three.UnsignedIntType;
-			else if (decoded.data instanceof Float32Array) glType = Three.FloatType;
-			else { decoded_data = decoded.convert(Uint8Array).data; } // gotta be a strange texture if all of these fail
-			return setupTexture(new Three.DataTexture(decoded_data, decoded.width, decoded.height, Three.RGBAFormat, glType));
-		}
-		catch (e) {
-			console.error(`Failed to decode image with size ${img.width}x${img.height} and format ${VFormats[img.format] ?? ('UNKNOWN (id='+img.format+')')}`);
-		}
-
-		return;
-	}
-
-	getTextureData() {
-		const tex = this.slicePlanes[0].material;
-		tex.map;
-	}
-
-	setSceneSlices(slices: (VEncodedImageData | VImageData)[], aspect: number, flags: VFlags) {
-		if (this.slicePlanes.length) {
-			// Remove all old shit
-			this.scene.remove(...this.slicePlanes);
-			for (const plane of this.slicePlanes) {
-				const mat = plane.material;
-				if (mat.isMeshBasicMaterial) mat.map?.dispose();
-				mat.dispose();
-				plane.geometry.dispose();
-			}
-			this.slicePlanes.length = 0;
-		}
-
-		const count = slices.length;
-		const spacing = Math.min(0.15, 1.5 / count);
-		const startZ = (count-1) / 2 * spacing;
-
-		for (let i=0; i<count; i++) {
-			const tint = remap(i, 0, count, 0.15, 0.4) ** 2.2;
-			const mat = this.makeSliceMaterial(slices[i], flags, tint);
-			const plane = this.makeSlicePlane(startZ + i * -spacing, aspect, mat);
-			this.slicePlanes.push(plane);
-		}
-
-		this.scene.add(...this.slicePlanes);
-		return startZ;
+	/* UPDATED */
+	makeSliceMaterial(tex: Three.Texture | undefined, fallbackTint: number = 1.0): ViewportSliceMaterial {
+		if (!tex)
+			return new MeshBasicSingleMaterial({ color: new Three.Color(fallbackTint, fallbackTint, fallbackTint), transparent: true, opacity: 0.0, side: Three.BackSide });
+		else if (tex.depth > 0)
+			return new MeshBasicArrayMaterial({ map: tex, transparent: true, opacity: 1.0, side: Three.BackSide, useGlobalFrame: true });
+		else
+			return new MeshBasicSingleMaterial({ map: tex, transparent: true, opacity: 1.0, side: Three.BackSide });
 	}
 
 	setSceneHotspots(width: number, height: number, z: number, res?: VHotspotResource) {
 		if (this.hotspotObject) {
-			this.scene.remove(this.hotspotObject);
+			this.meshContainer.remove(this.hotspotObject);
 			delete this.hotspotObject;
 		}
 		if (!res) return;
 
 		const hs = this.hotspotObject = new HotspotObject(res.rects, width, height);
-		hs.position.set(-0.5, 0.5, z + 0.05);
+		hs.position.set(width * -0.5, height * 0.5, Math.max(width, height) * (z + 0.05));
 		hs.rotation.set(0, Math.PI, Math.PI);
-		this.scene.add(hs);
+		this.meshContainer.add(hs);
 	}
 
+	/* UPDATED */
 	getDefaultMode() {
-		return (this.slicePlanes.length > 1) ? ViewportModes.ArrayFrames : ViewportModes.Single;
+		const p = this.meshesData?.mips[0]?.slices.length;
+		return (p && p > 1) ? ViewportModes.ArraySlices : ViewportModes.Single;
+	}
+
+	/* WIP */
+	doSceneSetup(mode: ViewportModes): ReturnType<ViewportLayout['setup']> | void {
+		if (!this.vtf) return;
+		const viewLayout = this.viewModes[mode];
+		if (!viewLayout)
+			return console.warn("whoops (no view layout for given mode)");
+
+		const viewBounds = viewLayout.setup(
+			this.vtf.data as VDataCollection,
+			{ faces: [this.meshesData] },
+			this.coords,
+		);
+		return viewBounds;
 	}
 
 	animateInto(mode: ViewportModes) {
-		console.log('Requesting animate from', this.mode, 'to', mode);
-		if (this.mode === mode) return;
+		const viewBounds = this.doSceneSetup(mode);
+		if (!viewBounds) return;
+
+		if (this.mode === ViewportModes.None) {
+			this.cameraOrbit.setRotationFromEuler(viewBounds.angle);
+			this.meshContainer.position.copy(viewBounds.offset);
+			this.meshScaler.scale.setScalar(viewBounds.scale * 0.8);
+		}
+
 		this.animator.clear();
 
-		if (this.mode === ViewportModes.None && mode === ViewportModes.ArrayFrames) {
-			// Slide planes upwards and fade in staggered
-			for (let i=0; i<this.slicePlanes.length; i++) {
-				const plane = this.slicePlanes[i];
-				const A = i / this.slicePlanes.length * 0.4;
-				this.animator.quart_out(plane.position, 'y',       A, A+0.5, -0.1, 0);
-				this.animator.quart_out(plane.material, 'opacity', A, A+0.5,    0, 1);
-			}
-			
-			// Rotate camera into place
-			this.animator.quint_out(this.cameraOrbit.rotation, 'x', 0, 0.5, -20*DEG2RAD, -20*DEG2RAD);
-			this.animator.quint_out(this.cameraOrbit.rotation, 'y', 0, 0.5,  40*DEG2RAD,  30*DEG2RAD);
-			this.camera.zoom = ZOOM_MIN;
+		const startOrbit = this.cameraOrbit.rotation.clone();
+		const startPosition = this.meshContainer.position.clone();
+		const startScale = this.meshScaler.scale.x;
 
-			if (this.hotspotObject) {
-				this.hotspotObject.opacity = 0.0;
-			}
-		}
-
-		else if (this.mode === ViewportModes.None && mode === ViewportModes.Single) {
-			// Fade in front
-			if (this.slicePlanes.length) {
-				this.animator.quart_out(this.slicePlanes[0].material, 'opacity', 0, 0.4, 0, 1);
-			}
-			this.animator.quint_out(this.cameraOrbit.rotation, 'x', 0, 0.5, 0, 0);
-			this.animator.quint_out(this.cameraOrbit.rotation, 'y', 0, 0.5, 0, 0);
-			this.camera.zoom = ZOOM_MAX;
-
-			if (this.hotspotObject) {
-				this.animator.quart_out(this.hotspotObject, 'opacity', 0.2, 1.5, 0.0, 1.0);
-			}
-		}
-
-		else if (this.mode === ViewportModes.ArrayFrames && mode === ViewportModes.Single) {
-			// Fade out all except front
-			for (let i=1; i<this.slicePlanes.length; i++) {
-				const plane = this.slicePlanes[i];
-				const A = 0; // i * 0.05;
-				this.animator.quart_out(plane.material, 'opacity', A, A+0.4,    1, 0);
-			}
-			this.animator.quint_out(this.cameraOrbit.rotation, 'x', 0, 0.5, -20*DEG2RAD, 0);
-			this.animator.quint_out(this.cameraOrbit.rotation, 'y', 0, 0.5,  40*DEG2RAD, 0);
-			this.animator.quint_out(this.camera, 'zoom', 0, 0.8, ZOOM_MIN, ZOOM_MAX);
-
-			if (this.hotspotObject) {
-				this.animator.quart_out(this.hotspotObject, 'opacity', 0.2, 1.5, 0.0, 1.0);
-			}
-		}
-
-		else if (this.mode === ViewportModes.Single && mode === ViewportModes.ArrayFrames) {
-			// Fade out all except front
-			for (let i=1; i<this.slicePlanes.length; i++) {
-				const plane = this.slicePlanes[i];
-				const A = 0; // i * 0.05;
-				this.animator.quart_out(plane.material, 'opacity', A, A+0.4,    0, 1);
-			}
-			this.animator.quint_out(this.cameraOrbit.rotation, 'x', 0, 0.5, 0, -20*DEG2RAD);
-			this.animator.quint_out(this.cameraOrbit.rotation, 'y', 0, 0.5, 0,  40*DEG2RAD);
-			this.animator.quint_out(this.camera, 'zoom', 0, 0.8, ZOOM_MAX, ZOOM_MIN);
-
-			if (this.hotspotObject) {
-				this.animator.quart_out(this.hotspotObject, 'opacity', 0.0, 0.5, 1.0, 0.0);
-			}
-		}
+		this.animator
+			.add({ length: 0.8 }, vv => {
+				vv = quintOut(vv);
+				this.meshScaler.scale.setScalar(lerpf(vv, startScale, viewBounds.scale));
+				lerpv(vv, startPosition, viewBounds.offset, this.meshContainer.position);
+				lerpv(vv, startOrbit, viewBounds.angle, this.cameraOrbit.rotation);
+			})
 
 		this.mode = mode;
 		this.animator.start();
+
+
+		if (this.hotspotObject) {
+			const startOpacity = this.hotspotObject.opacity;
+			this.animator
+				.add({ length: 0.8 }, vv => {
+					if (!this.hotspotObject) return;
+					this.hotspotObject.opacity = lerpf(quartOut(vv), startOpacity, +(this.mode === ViewportModes.Single));
+				});
+		}
+		
+		return;
+
+		console.log('Requesting animate from', this.mode, 'to', mode);
+		if (this.mode === mode) return;
+		this.animator.clear();
 	}
 
+	/* WIP */
 	setupFile(vtf: Vtf) {
 		if (this.vtf) throw Error('Viewport cannot setup new file without running teardownFile!');
 		this.vtf = vtf;
 
-		const frameCount = this.vtf.data.frameCount();
-		const frames: (VEncodedImageData | VImageData)[] = new Array(frameCount);
-		for (let i=0; i<frameCount; i++) {
-			frames[i] = this.vtf.data.getImage(0, i, 0, 0, true);
+		const dataCollection = vtf.data as VDataCollection;
+
+		this.texturesData = collectionToTextures(
+			dataCollection,
+			this.vtf.format,
+			this.vtf.flags,
+		);
+
+		const [width, height] = dataCollection.getSize();
+		const mipCount = dataCollection.getMipmapCount();
+		const faceCount = dataCollection.getFaceCount();
+		const sliceCount = dataCollection.getSliceCount();
+
+		this.sliceContainer.clear();
+		this.meshesData = {
+			mips: this.texturesData.faces[0].mips.map((mip, mipIdx) => ({
+				slices: mip.slices.map((slice, sliceIdx) => {
+					const tint = remap(sliceIdx, 0, sliceCount, 0.15, 0.4) ** 2.2;
+					const mat = this.makeSliceMaterial(slice, tint);
+					const mesh = this.makeSlicePlane(slice.width, slice.height, mat);
+					this.materialsList.push(mat);
+					this.sliceContainer.add(mesh);
+					return mesh;
+				})
+			}))
 		}
 
-		// Create scene slices
-		const size = this.vtf.data.getSize(0, 0, 0, 0);
-		const aspectRatio = size[0] / size[1];
-		const frontZ = this.setSceneSlices(frames, aspectRatio, this.vtf.flags);
+		this.mode = ViewportModes.None;
+		gViewportMode.set(this.getDefaultMode());
 
 		// Create scene hotspots
-		const res_hotspots = <VHotspotResource|undefined>vtf.meta.find(x => x.tag === VHeaderTags.TAG_HOTSPOT);
-		this.setSceneHotspots(size[0], size[1], frontZ, res_hotspots);
+		const res_hotspots = <VHotspotResource | undefined>vtf.meta.find(x => x.tag === VHeaderTags.TAG_HOTSPOT);
+		this.setSceneHotspots(width, height, 0.05, res_hotspots);
 
-		this.mode = ViewportModes.None; // this sucks
-		if (this.slicePlanes.length > 1)
-			gViewportMode.set(ViewportModes.ArrayFrames)
-		else
-			gViewportMode.set(ViewportModes.Single)
-
-		// this.animator.quint_out(this.cameraOrbit.rotation, 'y', 0, 0.5, 40*DEG2RAD, 30*DEG2RAD);
-		// this.animator.quint_out(this.cameraOrbit.rotation, 'y', 2, 3, 30*DEG2RAD, 0);
-		// this.animator.quint_out(this.cameraOrbit.rotation, 'x', 2, 3, -20*DEG2RAD, 0);
-
-		// this.animator.quint_out(this.cameraOrbit.rotation, 'y', 3.5, 4.5, 0, 30*DEG2RAD);
-		// this.animator.quint_out(this.cameraOrbit.rotation, 'x', 3.5, 4.5, 0, -20*DEG2RAD);
-
-		this.animator.start();
+		// Queue render
+		this.needsRender = true;
 	}
 
 	teardownFile() {
@@ -506,12 +424,20 @@ export class HotspotObject extends Three.Object3D {
 		const mat = this.mat = new Three.MeshBasicMaterial({ color: 0xffffff, wireframe: true, blending: Three.NormalBlending, transparent: true, opacity: 0 });
 		const meshes = this.meshes = new Three.InstancedMesh(plane, mat, rects.length);
 
-		const PAD = 0.5;
+		const PAD = 1.0; // 0.001 * Math.max(imageWidth, imageHeight);
 		for (let i=0; i<rects.length; i++) {
 			const rect = rects[i];
 			const matrix = new Three.Matrix4();
-			matrix.makeScale((rect.max_x - rect.min_x - PAD*2) / imageWidth, (rect.max_y - rect.min_y - PAD*2) / imageHeight, 1);
-			matrix.setPosition((rect.min_x+PAD) / imageWidth, (rect.min_y+PAD) / imageHeight, 0);
+			matrix.makeScale(
+				(rect.max_x - rect.min_x - PAD * 2),
+				(rect.max_y - rect.min_y - PAD * 2),
+				1,
+			);
+			matrix.setPosition(
+				(rect.min_x + PAD),
+				(rect.min_y + PAD),
+				0,
+			);
 			meshes.setMatrixAt(i, matrix);
 			meshes.setColorAt(i, this.getColor(rect));
 		}

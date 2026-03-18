@@ -6,10 +6,10 @@
 
 	const { vtf, fileSize }: { vtf: Vtf, fileSize: number } = $props();
 	let [width, height] = $derived(vtf.data.getSize());
-	let frameCount = $derived(vtf.data.frameCount());
-	let faceCount = $derived(vtf.data.faceCount());
-	let sliceCount = $derived(vtf.data.sliceCount());
-	let mipCount = $derived(vtf.data.mipmapCount());
+	let frameCount = $derived(vtf.data.getFrameCount());
+	let faceCount = $derived(vtf.data.getFaceCount());
+	let sliceCount = $derived(vtf.data.getSliceCount());
+	let mipCount = $derived(vtf.data.getMipmapCount());
 
 	const flagDescMap: Record<number, string> = {
 		'1': 'PointSample: Use point sampling when rendering the texture in-engine. This results in pixelated textures!',
@@ -65,7 +65,7 @@
 		<div class='pgrid-row'>
 			<span>dimensions</span>
 			<span>
-				<span>{width}</span> x <span>{height}</span> {#if sliceCount>1}&cross; <span>{sliceCount}</span>{/if}
+				<span>{width}</span> x <span>{height}</span>{#if sliceCount>1} x <span>{sliceCount}</span>{/if}
 			</span>
 		</div>
 		<div class='pgrid-row'>

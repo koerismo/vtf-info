@@ -11,6 +11,8 @@ import './vtf/bcn.ts';
 import './vtf/zstd.ts';
 import { Targa } from './utils/tga.ts';
 
+import CatVtf from '$lib/assets/godot-icon.vtf?url';
+
 registerResourceType(VKeyValuesResource, VKeyValuesResource.tag);
 registerResourceType(VCrcResource, VCrcResource.tag);
 
@@ -27,13 +29,13 @@ export class App {
 	public fileSize: number|undefined = $state();
 	
 	constructor() {
-		// setTimeout(() => this.loadTestImage(), 200);
+		setTimeout(() => this.loadTestImage(), 200);
 	}
 
 	async decodeFile(file: File) {
 		const buf = await file.arrayBuffer();
 		try {
-			return await Vtf.decode(buf, false, true);
+			return await Vtf.decode(buf, false);
 		}
 		catch (e) {
 			console.error('Failed to decode vtf! trying just header...', e);
@@ -62,8 +64,8 @@ export class App {
 	}
 
 	async loadTestImage() {
-		const req = await fetch('/indicator_lights_wall.vtf');
-		const file = new File([await req.blob()], 'indicator_lights_wall.vtf');
+		const req = await fetch(CatVtf);
+		const file = new File([await req.blob()], 'test_vtf');
 		await this.loadFromFile(file);
 	}
 
